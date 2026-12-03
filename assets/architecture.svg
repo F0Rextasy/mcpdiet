@@ -37,7 +37,7 @@
   <rect x="574" y="46" width="288" height="112" fill="#FFFFFF" stroke="#111111" stroke-width="1.5"/>
   <rect x="574" y="46" width="288" height="6" fill="#0F7B45"/>
   <text x="586" y="72" fill="#0F7B45" font-family="'Consolas', monospace" font-size="11" font-weight="700">AFTER · COMPILED SKILL.md</text>
-  <text x="586" y="98" fill="#111111" font-family="'Helvetica Neue', 'Segoe UI', sans-serif" font-size="22" font-weight="800">756 tokens (-84.8%)</text>
+  <text x="586" y="98" fill="#111111" font-family="'Helvetica Neue', 'Segoe UI', sans-serif" font-size="22" font-weight="800">737 tokens (-85.2%)</text>
   <text x="586" y="118" fill="#404040" font-family="'Consolas', monospace" font-size="10.5">Compact 1-line tool catalog +</text>
   <text x="586" y="134" fill="#404040" font-family="'Consolas', monospace" font-size="10.5">offline .mcpdiet-manifest.json</text>
   <text x="586" y="149" fill="#0F7B45" font-family="'Consolas', monospace" font-size="10.5" font-weight="700">$0.75 -&gt; $0.11 per 50 turns</text>

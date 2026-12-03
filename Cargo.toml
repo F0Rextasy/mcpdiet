@@ -1,6 +1,6 @@
 [package]
 name = "mcpdiet"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.80"
 description = "Put bloated MCP servers on a diet: audit context token waste and compile mcp.json into a lightweight Rust CLI + compact SKILL.md."

@@ -25,8 +25,8 @@ Reproducible locally with `cargo run --example mock_mcp`:
 |---|---:|---:|---:|
 | Configured Servers | 1 | 1 | 0% |
 | Available Tools | 30 | 30 | 0% |
-| Prompt Context Tokens (`o200k_base`) | 4,973 | 760 | **-84.7%** |
-| Est. 50-Turn Input Cost (`$3.00 / 1M`) | $0.75 | $0.11 | **-84.7%** |
+| Prompt Context Tokens (`o200k_base`) | 4,973 | 737 | **-85.2%** |
+| Est. 50-Turn Input Cost (`$3.00 / 1M`) | $0.75 | $0.11 | **-85.2%** |
 | Release Binary Footprint | Node / Python | **6.76 MB static Rust** | **0 runtime deps** |
 
 ## Live Terminal Walkthrough (Real `mcpdiet.exe` Capture)
@@ -44,7 +44,7 @@ Unedited Windows console capture of `mcpdiet.exe` running `audit`, `bench`, `com
 
 ## How Progressive Disclosure Works
 
-![mcpdiet Swiss nutrition-label pipeline: raw 4,973-token mcp.json compiled into 760-token SKILL.md with zero secrets copied](assets/architecture.svg)
+![mcpdiet Swiss nutrition-label pipeline: raw 4,973-token mcp.json compiled into 737-token SKILL.md with zero secrets copied](assets/architecture.svg)
 
 | Command | What It Does | Runtime Cost |
 |---|---|---|
