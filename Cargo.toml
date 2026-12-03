@@ -6,9 +6,8 @@ rust-version = "1.80"
 description = "Put bloated MCP servers on a diet: audit context token waste and compile mcp.json into a lightweight Rust CLI + compact SKILL.md."
 license = "MIT"
 repository = "https://github.com/F0Rextasy/mcpdiet"
-homepage = "https://github.com/F0Rextasy/mcpdiet"
 readme = "README.md"
-exclude = ["assets/demo.gif", "assets/demo-audit.png", "assets/architecture.png", "PLAN.md"]
+exclude = ["assets/demo.gif", "assets/demo-audit.png", "PLAN.md"]
 keywords = ["mcp", "ai-agents", "cli", "tokens", "claude-code"]
 categories = ["command-line-utilities", "development-tools"]
 

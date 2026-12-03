@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 212" width="880" height="212" role="img" aria-label="mcpdiet Swiss nutrition-label architecture">
+  <!-- Light Swiss editorial paper background -->
+  <rect width="880" height="212" fill="#F6F4EE"/>
+  <rect x="1.5" y="1.5" width="877" height="209" fill="none" stroke="#111111" stroke-width="2"/>
+
+  <!-- Top rule header -->
+  <rect x="1.5" y="1.5" width="877" height="30" fill="#111111"/>
+  <text x="18" y="21" fill="#F6F4EE" font-family="'Consolas', monospace" font-size="11" font-weight="700" letter-spacing="1.4">TOKEN NUTRITION PIPELINE · PROGRESSIVE DISCLOSURE FOR MCP SERVERS</text>
+
+  <!-- Column 1: Raw MCP Bloat -->
+  <rect x="18" y="46" width="234" height="112" fill="#FFFFFF" stroke="#111111" stroke-width="1.5"/>
+  <rect x="18" y="46" width="234" height="6" fill="#D9381E"/>
+  <text x="30" y="72" fill="#D9381E" font-family="'Consolas', monospace" font-size="11" font-weight="700">BEFORE · RAW mcp.json</text>
+  <text x="30" y="98" fill="#111111" font-family="'Helvetica Neue', 'Segoe UI', sans-serif" font-size="22" font-weight="800">4,973 tokens</text>
+  <text x="30" y="118" fill="#404040" font-family="'Consolas', monospace" font-size="10.5">30 full JSON schemas loaded</text>
+  <text x="30" y="134" fill="#404040" font-family="'Consolas', monospace" font-size="10.5">on EVERY turn + raw 20 KB</text>
+  <text x="30" y="149" fill="#404040" font-family="'Consolas', monospace" font-size="10.5">unfiltered tool payloads</text>
+
+  <!-- Arrow 1 -->
+  <line x1="252" y1="102" x2="292" y2="102" stroke="#111111" stroke-width="2"/>
+  <polygon points="292,97 302,102 292,107" fill="#111111"/>
+
+  <!-- Column 2: mcpdiet Rust compiler -->
+  <rect x="304" y="46" width="218" height="112" fill="#111111" stroke="#111111" stroke-width="1.5"/>
+  <text x="318" y="72" fill="#F6F4EE" font-family="'Consolas', monospace" font-size="11" font-weight="700">mcpdiet (6.76 MB RUST)</text>
+  <line x1="318" y1="81" x2="508" y2="81" stroke="#3F3F46" stroke-width="1"/>
+  <text x="318" y="101" fill="#E4E4E7" font-family="'Consolas', monospace" font-size="11">1. audit   (o200k_base)</text>
+  <text x="318" y="119" fill="#E4E4E7" font-family="'Consolas', monospace" font-size="11">2. compile (1-line index)</text>
+  <text x="318" y="137" fill="#E4E4E7" font-family="'Consolas', monospace" font-size="11">3. describe (0ms offline)</text>
+  <text x="318" y="153" fill="#4ADE80" font-family="'Consolas', monospace" font-size="10.5">4. run --fields --max-bytes</text>
+
+  <!-- Arrow 2 -->
+  <line x1="522" y1="102" x2="562" y2="102" stroke="#111111" stroke-width="2"/>
+  <polygon points="562,97 572,102 562,107" fill="#111111"/>
+
+  <!-- Column 3: Diet Output -->
+  <rect x="574" y="46" width="288" height="112" fill="#FFFFFF" stroke="#111111" stroke-width="1.5"/>
+  <rect x="574" y="46" width="288" height="6" fill="#0F7B45"/>
+  <text x="586" y="72" fill="#0F7B45" font-family="'Consolas', monospace" font-size="11" font-weight="700">AFTER · COMPILED SKILL.md</text>
+  <text x="586" y="98" fill="#111111" font-family="'Helvetica Neue', 'Segoe UI', sans-serif" font-size="22" font-weight="800">756 tokens (-84.8%)</text>
+  <text x="586" y="118" fill="#404040" font-family="'Consolas', monospace" font-size="10.5">Compact 1-line tool catalog +</text>
+  <text x="586" y="134" fill="#404040" font-family="'Consolas', monospace" font-size="10.5">offline .mcpdiet-manifest.json</text>
+  <text x="586" y="149" fill="#0F7B45" font-family="'Consolas', monospace" font-size="10.5" font-weight="700">$0.75 -&gt; $0.11 per 50 turns</text>
+
+  <!-- Bottom Security Invariant bar -->
+  <rect x="18" y="170" width="844" height="28" fill="#ECE9DF" stroke="#111111" stroke-width="1.2"/>
+  <text x="30" y="188" fill="#111111" font-family="'Consolas', monospace" font-size="10.5" font-weight="700">SECURITY INVARIANT:</text>
+  <text x="168" y="188" fill="#27272A" font-family="'Consolas', monospace" font-size="10.5">env vars &amp; HTTP auth headers are NEVER copied to SKILL.md or manifest (read only at runtime).</text>
+</svg>

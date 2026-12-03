@@ -1,25 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="mcpdiet logo">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#14181F"/>
-      <stop offset="100%" stop-color="#0B0E13"/>
-    </linearGradient>
-    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#FF6B35"/>
-      <stop offset="100%" stop-color="#F7B801"/>
-    </linearGradient>
-  </defs>
-  <rect x="6" y="6" width="116" height="116" rx="26" fill="url(#bg)" stroke="#2A313D" stroke-width="3"/>
-  <!-- Left bloated block (raw MCP) -->
-  <rect x="22" y="34" width="24" height="60" rx="5" fill="#2A313D" stroke="#475569" stroke-width="2"/>
-  <line x1="27" y1="46" x2="41" y2="46" stroke="#64748B" stroke-width="2.5" stroke-linecap="round"/>
-  <line x1="27" y1="56" x2="41" y2="56" stroke="#64748B" stroke-width="2.5" stroke-linecap="round"/>
-  <line x1="27" y1="66" x2="41" y2="66" stroke="#64748B" stroke-width="2.5" stroke-linecap="round"/>
-  <line x1="27" y1="76" x2="41" y2="76" stroke="#64748B" stroke-width="2.5" stroke-linecap="round"/>
-  <line x1="27" y1="84" x2="37" y2="84" stroke="#64748B" stroke-width="2.5" stroke-linecap="round"/>
-  <!-- Compression chevron -->
-  <path d="M55 52 L69 64 L55 76" fill="none" stroke="url(#accent)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <!-- Right ultra-slim compiled pill (mcpdiet SKILL.md) -->
-  <rect x="78" y="48" width="28" height="32" rx="8" fill="url(#accent)"/>
-  <path d="M86 64 L91 69 L100 58" fill="none" stroke="#0B0E13" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 212 56" width="212" height="56" role="img" aria-label="mcpdiet Swiss industrial logo">
+  <rect x="1.5" y="1.5" width="209" height="53" fill="#F6F4EE" stroke="#111111" stroke-width="2.5"/>
+  <!-- Left compression scale mark: tall vermilion raw bar -> compact emerald diet bar -->
+  <rect x="12" y="11" width="12" height="34" fill="#D9381E"/>
+  <polygon points="28,28 35,23 35,33" fill="#111111" transform="rotate(180 31.5 28)"/>
+  <rect x="38" y="34" width="12" height="11" fill="#0F7B45"/>
+  <!-- Vertical divider -->
+  <line x1="60" y1="9" x2="60" y2="47" stroke="#111111" stroke-width="1.5"/>
+  <!-- Swiss bold wordmark -->
+  <text x="71" y="34" fill="#111111" font-family="'Helvetica Neue', 'Arial Black', 'Segoe UI', sans-serif" font-size="22" font-weight="800" letter-spacing="-0.6">mcpdiet</text>
+  <text x="72" y="47" fill="#525252" font-family="'Consolas', monospace" font-size="9" font-weight="700" letter-spacing="1.1">TOKEN DIET · -84.8%</text>
 </svg>
