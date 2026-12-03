@@ -47,8 +47,11 @@ Single statically-linked release binary: **6.76 MB** (includes embedded `o200k_b
 ## Install
 
 ```bash
-# From source (Rust 1.80+)
-cargo install --git https://github.com/F0Rextasy/mcpdiet
+# 1. Install the Rust CLI from crates.io (Rust 1.80+)
+cargo install mcpdiet
+
+# 2. Optional: install the companion agent skill (Claude Code, Codex, Cursor, Antigravity)
+npx skills add F0Rextasy/mcpdiet
 
 # Or download a prebuilt binary for Windows, macOS, or Linux:
 # https://github.com/F0Rextasy/mcpdiet/releases
