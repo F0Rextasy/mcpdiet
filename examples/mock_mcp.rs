@@ -1,11 +1,21 @@
+use std::env;
 use std::io::{self, BufRead, Write};
 
 use serde_json::{json, Value};
 
 /// Zero-dependency 30-tool mock MCP stdio server used for integration tests and local benchmarks.
 fn main() {
+    if env::var("MOCK_MCP_STDERR_FAIL").ok().as_deref() == Some("1") {
+        eprintln!("fatal: mock server intentionally crashed with diagnostic stderr");
+        std::process::exit(2);
+    }
+
     let stdin = io::stdin();
     let mut stdout = io::stdout();
+    let empty_cursor = env::var("MOCK_MCP_EMPTY_CURSOR").ok().as_deref() == Some("1");
+    let cycle_cursor = env::var("MOCK_MCP_CYCLE_CURSOR").ok().as_deref() == Some("1");
+    let send_server_req = env::var("MOCK_MCP_SERVER_REQUEST").ok().as_deref() == Some("1");
+    let mut sent_server_req = false;
 
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -19,22 +29,46 @@ fn main() {
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
         let id = msg.get("id").cloned();
 
+        // Ignore JSON-RPC responses sent back to our server-initiated request
+        if method.is_empty() && id.is_some() {
+            continue;
+        }
+
         let response = match method {
             "initialize" => Some(json!({
                 "jsonrpc": "2.0",
                 "id": id,
                 "result": {
-                    "protocolVersion": "2024-11-05",
+                    "protocolVersion": "2025-06-18",
                     "capabilities": { "tools": {} },
-                    "serverInfo": { "name": "mock-mcp", "version": "0.1.0" }
+                    "serverInfo": { "name": "mock-mcp", "version": "0.2.0" }
                 }
             })),
             "notifications/initialized" => None,
-            "tools/list" => Some(json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": { "tools": build_mock_tools() }
-            })),
+            "tools/list" => {
+                if send_server_req && !sent_server_req {
+                    sent_server_req = true;
+                    let srv_req = json!({
+                        "jsonrpc": "2.0",
+                        "id": 999,
+                        "method": "roots/list",
+                        "params": {}
+                    });
+                    let _ = writeln!(stdout, "{}", srv_req);
+                    let _ = stdout.flush();
+                }
+                let mut result = json!({ "tools": build_mock_tools() });
+                if empty_cursor {
+                    result["nextCursor"] = json!("");
+                } else if cycle_cursor {
+                    result["nextCursor"] = json!("loop-cursor-1");
+                }
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": result
+                }))
+            }
             "tools/call" => {
                 let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
@@ -42,13 +76,11 @@ fn main() {
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                let text = handle_tool_call(name, &args);
+                let result = handle_tool_call(name, &args);
                 Some(json!({
                     "jsonrpc": "2.0",
                     "id": id,
-                    "result": {
-                        "content": [{ "type": "text", "text": text }]
-                    }
+                    "result": result
                 }))
             }
             _ => id.map(|req_id| {
@@ -67,24 +99,79 @@ fn main() {
     }
 }
 
-fn handle_tool_call(name: &str, args: &Value) -> String {
+fn handle_tool_call(name: &str, args: &Value) -> Value {
     match name {
-        "echo" => serde_json::to_string(&json!({ "ok": true, "echo": args })).unwrap_or_default(),
-        "search_issues" => serde_json::to_string(&json!([
-            {
-                "id": 101,
-                "title": "Reduce MCP context token bloat",
-                "user": { "login": "alice", "avatar_url": "https://example.com/a.png" },
-                "body": "Long issue body text that wastes context tokens when unfiltered."
+        "echo" => json!({
+            "content": [{
+                "type": "text",
+                "text": serde_json::to_string(&json!({ "ok": true, "echo": args })).unwrap_or_default()
+            }]
+        }),
+        "fail_tool" => json!({
+            "isError": true,
+            "content": [{
+                "type": "text",
+                "text": "Permission denied: repository is archived"
+            }]
+        }),
+        "structured_tool" => json!({
+            "structuredContent": {
+                "status": "ok",
+                "count": 42,
+                "items": [
+                    { "id": 1, "name": "alpha" },
+                    { "id": 2, "name": "beta" }
+                ]
             },
-            {
-                "id": 102,
-                "title": "Add Rust CLI compilation",
-                "user": { "login": "bob", "avatar_url": "https://example.com/b.png" },
-                "body": "Second long issue body."
-            }
-        ]))
-        .unwrap_or_default(),
+            "content": [{ "type": "text", "text": "fallback text" }]
+        }),
+        "multi_block_tool" => json!({
+            "content": [
+                { "type": "text", "text": "{\"part\":1}" },
+                { "type": "text", "text": "{\"part\":2}" }
+            ]
+        }),
+        "wrapped_issues" => json!({
+            "content": [{
+                "type": "text",
+                "text": serde_json::to_string(&json!({
+                    "total_count": 2,
+                    "items": [
+                        {
+                            "id": 201,
+                            "title": "Fix Streamable HTTP",
+                            "user": { "login": "alice", "avatar_url": "https://example.com/a.png" },
+                            "body": "Long body"
+                        },
+                        {
+                            "id": 202,
+                            "title": "Add apply/restore",
+                            "user": { "login": "bob", "avatar_url": "https://example.com/b.png" },
+                            "body": "Second body"
+                        }
+                    ]
+                })).unwrap_or_default()
+            }]
+        }),
+        "search_issues" => json!({
+            "content": [{
+                "type": "text",
+                "text": serde_json::to_string(&json!([
+                    {
+                        "id": 101,
+                        "title": "Reduce MCP context token bloat",
+                        "user": { "login": "alice", "avatar_url": "https://example.com/a.png" },
+                        "body": "Long issue body text that wastes context tokens when unfiltered."
+                    },
+                    {
+                        "id": 102,
+                        "title": "Add Rust CLI compilation",
+                        "user": { "login": "bob", "avatar_url": "https://example.com/b.png" },
+                        "body": "Second long issue body."
+                    }
+                ])).unwrap_or_default()
+            }]
+        }),
         "huge_payload" => {
             let items: Vec<Value> = (0..250)
                 .map(|i| {
@@ -95,11 +182,19 @@ fn handle_tool_call(name: &str, args: &Value) -> String {
                     })
                 })
                 .collect();
-            serde_json::to_string(&items).unwrap_or_default()
+            json!({
+                "content": [{
+                    "type": "text",
+                    "text": serde_json::to_string(&items).unwrap_or_default()
+                }]
+            })
         }
-        other => {
-            serde_json::to_string(&json!({ "tool": other, "received": args })).unwrap_or_default()
-        }
+        other => json!({
+            "content": [{
+                "type": "text",
+                "text": serde_json::to_string(&json!({ "tool": other, "received": args })).unwrap_or_default()
+            }]
+        }),
     }
 }
 

@@ -1,15 +1,24 @@
 [package]
 name = "mcpdiet"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.80"
 description = "Put bloated MCP servers on a diet: audit context token waste and compile mcp.json into a lightweight Rust CLI + compact SKILL.md."
 license = "MIT"
 repository = "https://github.com/F0Rextasy/mcpdiet"
+homepage = "https://crates.io/crates/mcpdiet"
 readme = "README.md"
-exclude = ["assets/demo.gif", "assets/demo-audit.png", "PLAN.md"]
+exclude = ["assets/demo.gif", "assets/demo-audit.png", "PLAN.md", ".github/**"]
 keywords = ["mcp", "ai-agents", "cli", "tokens", "claude-code"]
 categories = ["command-line-utilities", "development-tools"]
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-v{ version }-{ target }{ archive-suffix }"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
 
 [dependencies]
 anyhow = "1"
@@ -20,6 +29,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tiktoken-rs = "0.6"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "time"] }
+toml = "0.8"
+url = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
 
 [profile.release]
 opt-level = "s"

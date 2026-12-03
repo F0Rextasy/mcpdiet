@@ -8,5 +8,5 @@
   <line x1="60" y1="9" x2="60" y2="47" stroke="#111111" stroke-width="1.5"/>
   <!-- Swiss bold wordmark -->
   <text x="71" y="34" fill="#111111" font-family="'Helvetica Neue', 'Arial Black', 'Segoe UI', sans-serif" font-size="22" font-weight="800" letter-spacing="-0.6">mcpdiet</text>
-  <text x="72" y="47" fill="#525252" font-family="'Consolas', monospace" font-size="9" font-weight="700" letter-spacing="1.1">TOKEN DIET · -85.2%</text>
+  <text x="72" y="47" fill="#525252" font-family="'Consolas', monospace" font-size="9" font-weight="700" letter-spacing="1.1">TOKEN DIET · RUST CLI</text>
 </svg>
