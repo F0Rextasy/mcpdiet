@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{watch, Mutex};
 use tokio::time::timeout;
 
 use crate::config::ServerConfig;
@@ -107,10 +107,14 @@ struct SharedDaemon {
     active_calls: AtomicUsize,
     total_calls: AtomicU64,
     pool: Mutex<HashMap<PoolKey, SessionSlot>>,
-    shutdown: Notify,
+    shutdown_tx: watch::Sender<bool>,
 }
 
 impl SharedDaemon {
+    fn trigger_shutdown(&self) {
+        let _ = self.shutdown_tx.send(true);
+    }
+
     fn elapsed_ms(&self) -> u64 {
         self.started_instant.elapsed().as_millis() as u64
     }
@@ -263,6 +267,7 @@ pub async fn run_foreground(idle_secs: u64) -> Result<()> {
     let state_bytes = serde_json::to_vec_pretty(&state)?;
     write_private_atomic(&state_path, &state_bytes)?;
 
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let shared = Arc::new(SharedDaemon {
         state: state.clone(),
         started_instant: Instant::now(),
@@ -270,7 +275,7 @@ pub async fn run_foreground(idle_secs: u64) -> Result<()> {
         active_calls: AtomicUsize::new(0),
         total_calls: AtomicU64::new(0),
         pool: Mutex::new(HashMap::new()),
-        shutdown: Notify::new(),
+        shutdown_tx,
     });
 
     // Idle timeout watchdog
@@ -286,7 +291,7 @@ pub async fn run_foreground(idle_secs: u64) -> Result<()> {
             let now_ms = watchdog_shared.elapsed_ms();
             let last_ms = watchdog_shared.last_activity_ms.load(Ordering::Relaxed);
             if now_ms.saturating_sub(last_ms) >= idle_limit_ms {
-                watchdog_shared.shutdown.notify_waiters();
+                watchdog_shared.trigger_shutdown();
                 break;
             }
         }
@@ -296,13 +301,19 @@ pub async fn run_foreground(idle_secs: u64) -> Result<()> {
     let sig_shared = Arc::clone(&shared);
     let sig_watcher = tokio::spawn(async move {
         wait_for_termination_signal().await;
-        sig_shared.shutdown.notify_waiters();
+        sig_shared.trigger_shutdown();
     });
 
     loop {
+        if *shutdown_rx.borrow() {
+            break;
+        }
         tokio::select! {
-            _ = shared.shutdown.notified() => {
-                break;
+            biased;
+            changed = shutdown_rx.changed() => {
+                if changed.is_err() || *shutdown_rx.borrow() {
+                    break;
+                }
             }
             accepted = listener.accept() => {
                 match accepted {
@@ -320,6 +331,7 @@ pub async fn run_foreground(idle_secs: u64) -> Result<()> {
         }
     }
 
+    drop(listener);
     watchdog.abort();
     sig_watcher.abort();
     shared.close_all_sessions().await;
@@ -414,7 +426,7 @@ async fn handle_connection(stream: TcpStream, shared: Arc<SharedDaemon>) {
                 },
             )
             .await;
-            shared.shutdown.notify_waiters();
+            shared.trigger_shutdown();
         }
         DaemonAction::Call {
             server_name,
@@ -741,9 +753,11 @@ pub async fn stop_daemon() -> Result<bool> {
 
     match send_request(&state, &DaemonAction::Stop, CLIENT_CONTROL_TIMEOUT).await {
         Ok(resp) if resp.ok => {
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let state_path = daemon_state_path().ok();
+            let deadline = Instant::now() + Duration::from_secs(5);
             while Instant::now() < deadline {
-                if query_status().await?.is_none() {
+                let state_gone = state_path.as_ref().map(|p| !p.exists()).unwrap_or(true);
+                if state_gone && query_status().await?.is_none() {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
