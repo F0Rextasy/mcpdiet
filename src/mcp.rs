@@ -443,6 +443,10 @@ impl StdioSession {
         }
     }
 
+    fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
     async fn close(mut self) {
         drop(self.stdin);
         let _ = self.child.kill().await;
@@ -1174,6 +1178,110 @@ async fn http_call_tool(
                 .await
         }
         Err(err) => Err(err),
+    }
+}
+
+/// Persistent warm MCP session pooled by `mcpdiet daemon` across multiple tool calls.
+pub struct McpSession(McpSessionInner);
+
+enum McpSessionInner {
+    Stdio(Box<StdioSession>),
+    Http(HttpSession),
+    LegacySse(Box<LegacySseSession>),
+}
+
+impl McpSession {
+    pub async fn connect(server: &ServerConfig, timeout_secs: u64) -> Result<Self> {
+        let resolved = server.resolve_runtime();
+        let dur = Duration::from_secs(timeout_secs);
+        match &resolved {
+            ServerConfig::Stdio {
+                command,
+                args,
+                env,
+                cwd,
+            } => {
+                let sess = timeout(
+                    dur,
+                    StdioSession::connect(command, args, env, cwd.as_deref()),
+                )
+                .await
+                .map_err(|_| {
+                    anyhow!(
+                        "Timed out after {}s connecting to stdio MCP server '{}'",
+                        timeout_secs,
+                        command
+                    )
+                })??;
+                Ok(Self(McpSessionInner::Stdio(Box::new(sess))))
+            }
+            ServerConfig::Http { url, headers } => {
+                let connect_fut = async {
+                    match HttpSession::connect(url, headers).await {
+                        Ok(s) => Ok(Self(McpSessionInner::Http(s))),
+                        Err(err) if should_try_legacy_sse(&err) => {
+                            let s = LegacySseSession::connect(url, headers).await?;
+                            Ok(Self(McpSessionInner::LegacySse(Box::new(s))))
+                        }
+                        Err(err) => Err(err),
+                    }
+                };
+                timeout(dur, connect_fut).await.map_err(|_| {
+                    anyhow!(
+                        "Timed out after {}s connecting to HTTP MCP server {}",
+                        timeout_secs,
+                        sanitize_url_for_log(url)
+                    )
+                })?
+            }
+        }
+    }
+
+    pub fn is_alive(&mut self) -> bool {
+        match &mut self.0 {
+            McpSessionInner::Stdio(s) => s.is_alive(),
+            McpSessionInner::Http(_) | McpSessionInner::LegacySse(_) => true,
+        }
+    }
+
+    pub fn transport_kind(&self) -> &'static str {
+        match &self.0 {
+            McpSessionInner::Stdio(_) => "stdio",
+            McpSessionInner::Http(_) => "streamable-http",
+            McpSessionInner::LegacySse(_) => "legacy-sse",
+        }
+    }
+
+    pub async fn call_tool(
+        &mut self,
+        tool_name: &str,
+        arguments: Value,
+        timeout_secs: u64,
+    ) -> Result<Value> {
+        let dur = Duration::from_secs(timeout_secs);
+        let params = json!({ "name": tool_name, "arguments": arguments });
+        let fut = async {
+            match &mut self.0 {
+                McpSessionInner::Stdio(s) => s.request("tools/call", params).await,
+                McpSessionInner::Http(s) => s.request("tools/call", params).await,
+                McpSessionInner::LegacySse(s) => s.request("tools/call", params).await,
+            }
+        };
+        timeout(dur, fut).await.map_err(|_| {
+            anyhow!(
+                "Timed out after {}s calling tool '{}'",
+                timeout_secs,
+                tool_name
+            )
+        })?
+    }
+
+    pub async fn close(self) {
+        match self.0 {
+            McpSessionInner::Stdio(s) => s.close().await,
+            McpSessionInner::Http(s) => s.close().await,
+            McpSessionInner::LegacySse(_) => {}
+        }
     }
 }
 

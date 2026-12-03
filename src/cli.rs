@@ -196,6 +196,18 @@ pub enum Command {
         #[arg(long, default_value_t = 8192)]
         max_bytes: usize,
 
+        /// Path to .mcpdiet-manifest.json for schema-guided --arg coercion and required-arg validation
+        #[arg(long, short = 'm')]
+        manifest: Option<PathBuf>,
+
+        /// Route execution through the warm local daemon (auto-starts if not running)
+        #[arg(long)]
+        daemon: bool,
+
+        /// Idle timeout in seconds when auto-starting the local daemon with --daemon
+        #[arg(long, default_value_t = 300)]
+        idle_secs: u64,
+
         /// Path to mcp.json / claude.json (auto-discovers vault + agent configs if omitted)
         #[arg(long, short = 'c')]
         config: Option<PathBuf>,
@@ -213,8 +225,18 @@ pub enum Command {
         timeout_secs: u64,
     },
 
+    /// Manage the warm idle-timeout local daemon that pools persistent MCP server sessions
+    Daemon {
+        #[command(subcommand)]
+        action: DaemonCommand,
+    },
+
     /// Generate a Before/After token & cost benchmark table (Markdown, text, or JSON)
     Bench {
+        /// Benchmark 5 realistic open-source MCP server profiles (GitHub, Playwright, Filesystem, Postgres, Cloudflare)
+        #[arg(long)]
+        realistic: bool,
+
         /// Path to mcp.json / claude.json / config.toml (auto-discovers if omitted)
         #[arg(long, short = 'c')]
         config: Option<PathBuf>,
@@ -251,6 +273,30 @@ pub enum Command {
         #[arg(long, value_enum, default_value_t = BenchFormat::Markdown)]
         format: BenchFormat,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DaemonCommand {
+    /// Start the local authenticated warm-session daemon
+    Start {
+        /// Automatically shut down after this many idle seconds (default: 300)
+        #[arg(long, default_value_t = 300)]
+        idle_secs: u64,
+
+        /// Run the daemon in the foreground instead of detaching
+        #[arg(long)]
+        foreground: bool,
+    },
+
+    /// Show status, port, PID, and active warm sessions of the local daemon
+    Status {
+        /// Emit machine-readable JSON status
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Stop the running local daemon and close all pooled MCP sessions
+    Stop,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

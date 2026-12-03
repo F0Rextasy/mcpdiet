@@ -985,3 +985,883 @@ async fn http_rejects_redirect_and_redacts_url_secrets() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn daemon_start_status_stop_lifecycle_and_state_file() {
+    let tmp = unique_tmp_dir("daemon-lifecycle");
+    let vault_home = tmp.join("vault");
+
+    // 1. Before start: status reports stopped
+    let status_before = Command::new(mcpdiet_bin())
+        .env("MCPDIET_HOME", &vault_home)
+        .args(["daemon", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(status_before.status.success());
+    let val_before: Value = serde_json::from_slice(&status_before.stdout).unwrap();
+    assert_eq!(val_before["running"], json!(false));
+
+    // 2. Start daemon
+    let start = Command::new(mcpdiet_bin())
+        .env("MCPDIET_HOME", &vault_home)
+        .args(["daemon", "start", "--idle-secs", "60"])
+        .output()
+        .unwrap();
+    assert!(
+        start.status.success(),
+        "daemon start failed: {}",
+        String::from_utf8_lossy(&start.stderr)
+    );
+
+    // State file exists with expected fields (and 0600 on Unix)
+    let state_path = vault_home.join("daemon.json");
+    assert!(state_path.is_file(), "daemon.json missing after start");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&state_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "daemon.json must have 0600 permissions");
+    }
+    let state_val: Value = serde_json::from_str(&fs::read_to_string(&state_path).unwrap()).unwrap();
+    let pid1 = state_val["pid"].as_u64().unwrap();
+    let port1 = state_val["port"].as_u64().unwrap();
+    assert!(port1 > 0);
+    assert_eq!(state_val["token"].as_str().unwrap().len(), 64);
+    assert!(state_val["started_at"].as_u64().unwrap() > 0);
+
+    // 3. Second start is idempotent and keeps the same PID
+    let start2 = Command::new(mcpdiet_bin())
+        .env("MCPDIET_HOME", &vault_home)
+        .args(["daemon", "start", "--idle-secs", "60"])
+        .output()
+        .unwrap();
+    assert!(start2.status.success());
+    assert!(String::from_utf8_lossy(&start2.stdout).contains("already running"));
+
+    // 4. Status reports running with matching PID and port
+    let status_running = Command::new(mcpdiet_bin())
+        .env("MCPDIET_HOME", &vault_home)
+        .args(["daemon", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(status_running.status.success());
+    let val_running: Value = serde_json::from_slice(&status_running.stdout).unwrap();
+    assert_eq!(val_running["running"], json!(true));
+    assert_eq!(val_running["pid"], json!(pid1));
+    assert_eq!(val_running["port"], json!(port1));
+    assert_eq!(val_running["idle_secs"], json!(60));
+
+    // 5. Stop daemon cleanly
+    let stop = Command::new(mcpdiet_bin())
+        .env("MCPDIET_HOME", &vault_home)
+        .args(["daemon", "stop"])
+        .output()
+        .unwrap();
+    assert!(stop.status.success());
+
+    let status_after = Command::new(mcpdiet_bin())
+        .env("MCPDIET_HOME", &vault_home)
+        .args(["daemon", "status", "--json"])
+        .output()
+        .unwrap();
+    let val_after: Value = serde_json::from_slice(&status_after.stdout).unwrap();
+    assert_eq!(val_after["running"], json!(false));
+    assert!(
+        !state_path.exists(),
+        "daemon.json should be removed on stop"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn daemon_pools_stateful_stdio_session_and_autostarts_transparently() {
+    let tmp = unique_tmp_dir("daemon-stateful");
+    let vault_home = tmp.join("vault");
+    let cfg_path = write_test_config(&tmp);
+
+    // Call 1 without starting daemon beforehand: transparently auto-starts daemon & boots mock_mcp
+    let c1 = Command::new(mcpdiet_bin())
+        .env("MCPDIET_HOME", &vault_home)
+        .args([
+            "run",
+            "mock_dev",
+            "state_inc",
+            "--daemon",
+            "--idle-secs",
+            "30",
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--arg",
+            "step=5",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        c1.status.success(),
+        "daemon run 1 failed: {}",
+        String::from_utf8_lossy(&c1.stderr)
+    );
+    let r1: Value = serde_json::from_slice(&c1.stdout).unwrap();
+    let pid1 = r1["pid"].as_u64().unwrap();
+    assert_eq!(r1["counter"], json!(5));
+    assert_eq!(r1["calls"], json!(1));
+
+    // Call 2 reuses the exact same warm stdio process and preserves in-memory state!
+    let c2 = Command::new(mcpdiet_bin())
+        .env("MCPDIET_HOME", &vault_home)
+        .args([
+            "run",
+            "mock_dev",
+            "state_inc",
+            "--daemon",
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--arg",
+            "step=3",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        c2.status.success(),
+        "daemon run 2 failed: {}",
+        String::from_utf8_lossy(&c2.stderr)
+    );
+    let r2: Value = serde_json::from_slice(&c2.stdout).unwrap();
+    assert_eq!(r2["pid"], json!(pid1), "expected pooled stdio PID reuse");
+    assert_eq!(
+        r2["counter"],
+        json!(8),
+        "expected stateful counter persistence"
+    );
+    assert_eq!(r2["calls"], json!(2));
+
+    // Call 3 sets a KV key and Call 4 reads it back from the same warm session
+    let c3 = Command::new(mcpdiet_bin())
+        .env("MCPDIET_HOME", &vault_home)
+        .args([
+            "run",
+            "mock_dev",
+            "state_set",
+            "--daemon",
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--arg",
+            "key=mode",
+            "--arg",
+            "value=warm-pool",
+        ])
+        .output()
+        .unwrap();
+    assert!(c3.status.success());
+
+    let c4 = Command::new(mcpdiet_bin())
+        .env("MCPDIET_HOME", &vault_home)
+        .args([
+            "run",
+            "mock_dev",
+            "state_get",
+            "--daemon",
+            "--config",
+            cfg_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(c4.status.success());
+    let r4: Value = serde_json::from_slice(&c4.stdout).unwrap();
+    assert_eq!(r4["pid"], json!(pid1));
+    assert_eq!(r4["counter"], json!(8));
+    assert_eq!(r4["kv"]["mode"], json!("warm-pool"));
+    assert_eq!(r4["calls"], json!(4));
+
+    // Status shows 1 warm stdio session with 4 calls
+    let status = Command::new(mcpdiet_bin())
+        .env("MCPDIET_HOME", &vault_home)
+        .args(["daemon", "status", "--json"])
+        .output()
+        .unwrap();
+    let st: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(st["total_calls"], json!(4));
+    assert_eq!(st["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(st["sessions"][0]["server"], json!("mock_dev"));
+    assert_eq!(st["sessions"][0]["transport"], json!("stdio"));
+    assert_eq!(st["sessions"][0]["calls"], json!(4));
+
+    // Clean shutdown
+    let _ = Command::new(mcpdiet_bin())
+        .env("MCPDIET_HOME", &vault_home)
+        .args(["daemon", "stop"])
+        .output();
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn daemon_pools_streamable_http_session_across_calls() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let init_count = Arc::new(AtomicU64::new(0));
+    let call_count = Arc::new(AtomicU64::new(0));
+    let saw_delete = Arc::new(Mutex::new(false));
+
+    let ic = Arc::clone(&init_count);
+    let cc = Arc::clone(&call_count);
+    let sd = Arc::clone(&saw_delete);
+
+    let server_task = tokio::spawn(async move {
+        for _ in 0..8 {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let (method, _path, headers, body) = read_http_request(&mut stream).await;
+            if method == "DELETE" {
+                *sd.lock().await = true;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+                break;
+            }
+            let msg: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let rpc_method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+            let id = msg.get("id").and_then(Value::as_u64);
+            match rpc_method {
+                "initialize" => {
+                    ic.fetch_add(1, Ordering::SeqCst);
+                    let resp_body = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": "2025-06-18",
+                            "capabilities": { "tools": {} }
+                        }
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: warm-http-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp_body.len(),
+                        resp_body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                }
+                "notifications/initialized" => {
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                }
+                "tools/call" => {
+                    let n = cc.fetch_add(1, Ordering::SeqCst) + 1;
+                    let has_sid = headers
+                        .to_lowercase()
+                        .contains("mcp-session-id: warm-http-1");
+                    let resp_body = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{
+                                "type": "text",
+                                "text": serde_json::to_string(&json!({ "count": n, "has_session_id": has_sid })).unwrap()
+                            }]
+                        }
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp_body.len(),
+                        resp_body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                }
+                _ => {}
+            }
+        }
+    });
+
+    let tmp = unique_tmp_dir("daemon-http");
+    let vault_home = tmp.join("vault");
+    let cfg_path = tmp.join("mcp.json");
+    let cfg = json!({
+        "mcpServers": {
+            "remote_http": {
+                "url": format!("http://{}/mcp", addr)
+            }
+        }
+    });
+    fs::write(&cfg_path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
+
+    let vh1 = vault_home.clone();
+    let cp1 = cfg_path.clone();
+    let out1 = tokio::task::spawn_blocking(move || {
+        Command::new(mcpdiet_bin())
+            .env("MCPDIET_HOME", &vh1)
+            .args([
+                "run",
+                "remote_http",
+                "inc",
+                "--daemon",
+                "--idle-secs",
+                "30",
+                "--config",
+                cp1.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(
+        out1.status.success(),
+        "http daemon call 1 failed: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    let r1: Value = serde_json::from_slice(&out1.stdout).unwrap();
+    assert_eq!(r1["count"], json!(1));
+    assert_eq!(r1["has_session_id"], json!(true));
+
+    let vh2 = vault_home.clone();
+    let cp2 = cfg_path.clone();
+    let out2 = tokio::task::spawn_blocking(move || {
+        Command::new(mcpdiet_bin())
+            .env("MCPDIET_HOME", &vh2)
+            .args([
+                "run",
+                "remote_http",
+                "inc",
+                "--daemon",
+                "--config",
+                cp2.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(out2.status.success());
+    let r2: Value = serde_json::from_slice(&out2.stdout).unwrap();
+    assert_eq!(r2["count"], json!(2));
+    assert_eq!(r2["has_session_id"], json!(true));
+
+    // Only ONE initialize handshake occurred across two separate CLI calls!
+    assert_eq!(init_count.load(Ordering::SeqCst), 1);
+
+    let vh3 = vault_home.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        Command::new(mcpdiet_bin())
+            .env("MCPDIET_HOME", &vh3)
+            .args(["daemon", "stop"])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server_task).await;
+    assert!(
+        *saw_delete.lock().await,
+        "expected DELETE teardown when daemon closed pooled HTTP session"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn daemon_rejects_unauthorized_and_malformed_requests() {
+    let tmp = unique_tmp_dir("daemon-auth");
+    let vault_home = tmp.join("vault");
+
+    let vh = vault_home.clone();
+    let start = tokio::task::spawn_blocking(move || {
+        Command::new(mcpdiet_bin())
+            .env("MCPDIET_HOME", &vh)
+            .args(["daemon", "start", "--idle-secs", "30"])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(start.status.success());
+
+    let state: Value =
+        serde_json::from_str(&fs::read_to_string(vault_home.join("daemon.json")).unwrap()).unwrap();
+    let port = state["port"].as_u64().unwrap() as u16;
+
+    // 1. Wrong token for status -> rejected
+    {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        stream
+            .write_all(b"{\"token\":\"0000badtoken\",\"action\":\"status\"}\n")
+            .await
+            .unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).await.unwrap();
+        let v: Value = serde_json::from_str(resp.trim()).unwrap();
+        assert_eq!(v["ok"], json!(false));
+        assert!(v["error"].as_str().unwrap().contains("Unauthorized"));
+    }
+
+    // 2. Empty token for stop -> rejected and daemon stays alive
+    {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        stream
+            .write_all(b"{\"token\":\"\",\"action\":\"stop\"}\n")
+            .await
+            .unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).await.unwrap();
+        let v: Value = serde_json::from_str(resp.trim()).unwrap();
+        assert_eq!(v["ok"], json!(false));
+    }
+
+    // 3. Malformed JSON -> rejected cleanly
+    {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        stream.write_all(b"not valid json at all\n").await.unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).await.unwrap();
+        let v: Value = serde_json::from_str(resp.trim()).unwrap();
+        assert_eq!(v["ok"], json!(false));
+        assert!(v["error"].as_str().unwrap().contains("Malformed"));
+    }
+
+    // Verify daemon is still running after unauthorized stop attempt, then stop cleanly
+    let vh2 = vault_home.clone();
+    let st = tokio::task::spawn_blocking(move || {
+        Command::new(mcpdiet_bin())
+            .env("MCPDIET_HOME", &vh2)
+            .args(["daemon", "status", "--json"])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let st_val: Value = serde_json::from_slice(&st.stdout).unwrap();
+    assert_eq!(st_val["running"], json!(true));
+
+    let vh3 = vault_home.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        Command::new(mcpdiet_bin())
+            .env("MCPDIET_HOME", &vh3)
+            .args(["daemon", "stop"])
+            .output()
+            .unwrap()
+    })
+    .await;
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn daemon_shuts_down_automatically_after_idle_timeout() {
+    let tmp = unique_tmp_dir("daemon-idle");
+    let vault_home = tmp.join("vault");
+
+    let start = Command::new(mcpdiet_bin())
+        .env("MCPDIET_HOME", &vault_home)
+        .args(["daemon", "start", "--idle-secs", "1"])
+        .output()
+        .unwrap();
+    assert!(start.status.success());
+
+    let state_path = vault_home.join("daemon.json");
+    assert!(state_path.is_file());
+
+    // Poll up to 5 seconds for automatic idle shutdown and state file cleanup
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut stopped = false;
+    while std::time::Instant::now() < deadline {
+        if !state_path.exists() {
+            let st = Command::new(mcpdiet_bin())
+                .env("MCPDIET_HOME", &vault_home)
+                .args(["daemon", "status", "--json"])
+                .output()
+                .unwrap();
+            let v: Value = serde_json::from_slice(&st.stdout).unwrap();
+            if v["running"] == json!(false) {
+                stopped = true;
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+    assert!(
+        stopped,
+        "daemon did not automatically shut down after 1s idle timeout"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn daemon_run_preserves_is_error_and_fields_filtering() {
+    let tmp = unique_tmp_dir("daemon-err-fields");
+    let vault_home = tmp.join("vault");
+    let cfg_path = write_test_config(&tmp);
+
+    // isError: true returns non-zero exit code through daemon
+    let fail = Command::new(mcpdiet_bin())
+        .env("MCPDIET_HOME", &vault_home)
+        .args([
+            "run",
+            "mock_dev",
+            "fail_tool",
+            "--daemon",
+            "--idle-secs",
+            "30",
+            "--config",
+            cfg_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!fail.status.success());
+    assert!(String::from_utf8_lossy(&fail.stderr).contains("Permission denied"));
+
+    // --fields filtering still works on daemon output
+    let filtered = Command::new(mcpdiet_bin())
+        .env("MCPDIET_HOME", &vault_home)
+        .args([
+            "run",
+            "mock_dev",
+            "wrapped_issues",
+            "--daemon",
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--fields",
+            "items[].id,items[].user.login",
+        ])
+        .output()
+        .unwrap();
+    assert!(filtered.status.success());
+    let v: Value = serde_json::from_slice(&filtered.stdout).unwrap();
+    assert_eq!(v[0]["id"], json!(201));
+    assert_eq!(v[0]["user.login"], json!("alice"));
+
+    let _ = Command::new(mcpdiet_bin())
+        .env("MCPDIET_HOME", &vault_home)
+        .args(["daemon", "stop"])
+        .output();
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn schema_guided_run_coerces_args_and_prevalidates_required_before_boot() {
+    let tmp = unique_tmp_dir("schema-run");
+    let cfg_path = write_test_config(&tmp);
+
+    // Custom manifest defining strict schema for both a nonexistent server and mock_dev.echo
+    let manifest_path = tmp.join(".mcpdiet-manifest.json");
+    let manifest = json!({
+        "version": "0.3.0",
+        "config_path": cfg_path.to_string_lossy(),
+        "servers": {
+            "never_boot": [{
+                "name": "deploy_release",
+                "description": "Deploy release",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "sha": { "type": "string" },
+                        "replicas": { "type": "integer" },
+                        "dry_run": { "type": "boolean" }
+                    },
+                    "required": ["sha", "replicas"]
+                }
+            }],
+            "mock_dev": [{
+                "name": "echo",
+                "description": "Echo back typed arguments",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "sha": { "type": "string" },
+                        "flag_str": { "type": "string" },
+                        "num_str": { "type": "string" },
+                        "count": { "type": "integer" },
+                        "ratio": { "type": "number" },
+                        "enabled": { "type": "boolean" }
+                    },
+                    "required": ["sha", "count"]
+                }
+            }]
+        }
+    });
+    fs::write(
+        &manifest_path,
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    // Config where `never_boot` points to a binary that does not exist
+    let broken_cfg_path = tmp.join("broken_mcp.json");
+    let broken_cfg = json!({
+        "mcpServers": {
+            "never_boot": {
+                "command": "definitely-does-not-exist-mcp-server-xyz-999",
+                "args": []
+            }
+        }
+    });
+    fs::write(
+        &broken_cfg_path,
+        serde_json::to_string_pretty(&broken_cfg).unwrap(),
+    )
+    .unwrap();
+
+    // 1. Missing required arg fails BEFORE attempting to spawn `never_boot`
+    let missing = Command::new(mcpdiet_bin())
+        .args([
+            "run",
+            "never_boot",
+            "deploy_release",
+            "--manifest",
+            manifest_path.to_str().unwrap(),
+            "--config",
+            broken_cfg_path.to_str().unwrap(),
+            "--arg",
+            "sha=001234",
+        ])
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+    let missing_err = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        missing_err
+            .contains("Missing required argument(s) for 'never_boot.deploy_release': replicas"),
+        "unexpected error: {}",
+        missing_err
+    );
+
+    // 2. Invalid integer value rejected before boot
+    let bad_int = Command::new(mcpdiet_bin())
+        .args([
+            "run",
+            "never_boot",
+            "deploy_release",
+            "--manifest",
+            manifest_path.to_str().unwrap(),
+            "--config",
+            broken_cfg_path.to_str().unwrap(),
+            "--arg",
+            "sha=001234",
+            "--arg",
+            "replicas=three",
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_int.status.success());
+    assert!(String::from_utf8_lossy(&bad_int.stderr)
+        .contains("Invalid value for integer argument 'replicas'"));
+
+    // 3. Schema-guided coercion keeps string properties as strings even for "true", "001234", "42"
+    let run_ok = Command::new(mcpdiet_bin())
+        .args([
+            "run",
+            "mock_dev",
+            "echo",
+            "--manifest",
+            manifest_path.to_str().unwrap(),
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--arg",
+            "sha=001234",
+            "--arg",
+            "flag_str=true",
+            "--arg",
+            "num_str=42",
+            "--arg",
+            "count=7",
+            "--arg",
+            "ratio=0.5",
+            "--arg",
+            "enabled=false",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        run_ok.status.success(),
+        "schema-guided run failed: {}",
+        String::from_utf8_lossy(&run_ok.stderr)
+    );
+    let echo: Value = serde_json::from_slice(&run_ok.stdout).unwrap();
+    assert_eq!(echo["echo"]["sha"], json!("001234"));
+    assert_eq!(echo["echo"]["flag_str"], json!("true"));
+    assert_eq!(echo["echo"]["num_str"], json!("42"));
+    assert_eq!(echo["echo"]["count"], json!(7));
+    assert_eq!(echo["echo"]["ratio"], json!(0.5));
+    assert_eq!(echo["echo"]["enabled"], json!(false));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn schema_guided_run_autodiscovers_default_manifest_in_cwd() {
+    let tmp = unique_tmp_dir("schema-autodiscover");
+    let cfg_path = write_test_config(&tmp);
+    let skill_dir = tmp.join(".agents").join("skills").join("mcpdiet");
+    fs::create_dir_all(&skill_dir).unwrap();
+
+    // Compile mock_dev into default .agents/skills/mcpdiet/.mcpdiet-manifest.json
+    let compile = Command::new(mcpdiet_bin())
+        .current_dir(&tmp)
+        .args(["compile", "--config", cfg_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(compile.status.success());
+
+    // Running `echo` without required `owner` / `repo` from mock_mcp schema fails immediately
+    let fail = Command::new(mcpdiet_bin())
+        .current_dir(&tmp)
+        .args([
+            "run",
+            "mock_dev",
+            "echo",
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--arg",
+            "owner=F0Rextasy",
+        ])
+        .output()
+        .unwrap();
+    assert!(!fail.status.success());
+    assert!(String::from_utf8_lossy(&fail.stderr)
+        .contains("Missing required argument(s) for 'mock_dev.echo': repo"));
+
+    // Passing both required args (including string-typed "true" for repo) succeeds with string coercion
+    let ok = Command::new(mcpdiet_bin())
+        .current_dir(&tmp)
+        .args([
+            "run",
+            "mock_dev",
+            "echo",
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--arg",
+            "owner=001234",
+            "--arg",
+            "repo=true",
+            "--arg",
+            "page=2",
+        ])
+        .output()
+        .unwrap();
+    assert!(ok.status.success());
+    let val: Value = serde_json::from_slice(&ok.stdout).unwrap();
+    assert_eq!(val["echo"]["owner"], json!("001234"));
+    assert_eq!(val["echo"]["repo"], json!("true"));
+    assert_eq!(val["echo"]["page"], json!(2));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn bench_realistic_outputs_five_servers_in_json_markdown_and_text() {
+    // JSON format
+    let json_out = Command::new(mcpdiet_bin())
+        .args(["bench", "--realistic", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(
+        json_out.status.success(),
+        "bench --realistic json failed: {}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    let report: Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    let servers = report["servers"].as_array().unwrap();
+    assert_eq!(servers.len(), 5);
+    let names: Vec<&str> = servers
+        .iter()
+        .map(|s| s["server"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "cloudflare",
+            "filesystem",
+            "github",
+            "playwright",
+            "postgres"
+        ]
+    );
+    assert_eq!(report["total_tools"], json!(93));
+    assert_eq!(report["context_window_tokens"], json!(200_000));
+    let raw_pct = report["raw_context_window_percent"].as_f64().unwrap();
+    let diet_pct = report["diet_context_window_percent"].as_f64().unwrap();
+    assert!(raw_pct > 4.0 && diet_pct < raw_pct);
+    assert!(report["savings_percent"].as_f64().unwrap() > 70.0);
+    assert!(
+        report["raw_cached_session_cost_usd"].as_f64().unwrap()
+            < report["raw_session_cost_usd"].as_f64().unwrap()
+    );
+
+    // Markdown format
+    let md_out = Command::new(mcpdiet_bin())
+        .args(["bench", "--realistic", "--format", "markdown"])
+        .output()
+        .unwrap();
+    assert!(md_out.status.success());
+    let md = String::from_utf8_lossy(&md_out.stdout);
+    for srv in [
+        "`github`",
+        "`playwright`",
+        "`filesystem`",
+        "`postgres`",
+        "`cloudflare`",
+    ] {
+        assert!(md.contains(srv), "markdown missing server {}", srv);
+    }
+    assert!(md.contains("200k Context Consumed Before Turn 1"));
+    assert!(md.contains("90% Prompt Cache"));
+
+    // Text format
+    let txt_out = Command::new(mcpdiet_bin())
+        .args(["bench", "--realistic", "--format", "text"])
+        .output()
+        .unwrap();
+    assert!(txt_out.status.success());
+    let txt = String::from_utf8_lossy(&txt_out.stdout);
+    assert!(txt.contains("% 200k Ctx"));
+    assert!(txt.contains("TOTAL (Raw MCP)"));
+    assert!(txt.contains("After mcpdiet SKILL"));
+    assert!(txt.contains("Cost note:"));
+}
+
+#[test]
+fn mock_mcp_multi_profile_mode_serves_github_and_playwright() {
+    let tmp = unique_tmp_dir("multi-profile");
+    let mock = mock_mcp_bin();
+    let cfg_path = tmp.join("mcp.json");
+    let cfg = json!({
+        "mcpServers": {
+            "github": {
+                "command": mock.to_string_lossy(),
+                "args": ["--profile", "github"]
+            },
+            "playwright": {
+                "command": mock.to_string_lossy(),
+                "args": ["--profile", "playwright"]
+            }
+        }
+    });
+    fs::write(&cfg_path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
+
+    let out = Command::new(mcpdiet_bin())
+        .args(["audit", "--config", cfg_path.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "multi-profile audit failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["total_tools"], json!(50));
+    let servers = report["servers"].as_array().unwrap();
+    assert_eq!(servers[0]["server"], json!("github"));
+    assert_eq!(servers[0]["tools"], json!(26));
+    assert_eq!(servers[1]["server"], json!("playwright"));
+    assert_eq!(servers[1]["tools"], json!(24));
+
+    let _ = fs::remove_dir_all(&tmp);
+}

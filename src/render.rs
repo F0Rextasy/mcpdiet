@@ -5,11 +5,21 @@ use serde::Serialize;
 
 use crate::tokens::{estimate_cached_session_cost, estimate_session_cost, savings_pct};
 
+pub const DEFAULT_CONTEXT_WINDOW: usize = 200_000;
+
+pub fn context_window_pct(tokens: usize, window: usize) -> f64 {
+    if window == 0 {
+        return 0.0;
+    }
+    (tokens as f64 / window as f64) * 100.0
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ServerAuditRow {
     pub server: String,
     pub tools: usize,
     pub raw_tokens: usize,
+    pub context_window_percent: f64,
     pub session_cost_usd: f64,
     pub cached_session_cost_usd: f64,
     pub error: Option<String>,
@@ -21,10 +31,13 @@ pub struct AuditReport {
     pub turns: u64,
     pub price_per_1m: f64,
     pub cache_hit: f64,
+    pub context_window_tokens: usize,
     pub servers: Vec<ServerAuditRow>,
     pub total_tools: usize,
     pub total_raw_tokens: usize,
+    pub raw_context_window_percent: f64,
     pub compiled_skill_tokens: usize,
+    pub diet_context_window_percent: f64,
     pub savings_percent: f64,
     pub raw_session_cost_usd: f64,
     pub diet_session_cost_usd: f64,
@@ -41,8 +54,13 @@ impl AuditReport {
         price_per_1m: f64,
         cache_hit: f64,
     ) -> Self {
+        let context_window_tokens = DEFAULT_CONTEXT_WINDOW;
         let total_tools: usize = rows.iter().map(|r| r.tools).sum();
         let total_raw_tokens: usize = rows.iter().map(|r| r.raw_tokens).sum();
+        let raw_context_window_percent =
+            context_window_pct(total_raw_tokens, context_window_tokens);
+        let diet_context_window_percent =
+            context_window_pct(compiled_skill_tokens, context_window_tokens);
         let raw_session_cost_usd = estimate_session_cost(total_raw_tokens, turns, price_per_1m);
         let diet_session_cost_usd =
             estimate_session_cost(compiled_skill_tokens, turns, price_per_1m);
@@ -62,10 +80,13 @@ impl AuditReport {
             turns,
             price_per_1m,
             cache_hit,
+            context_window_tokens,
             servers: rows,
             total_tools,
             total_raw_tokens,
+            raw_context_window_percent,
             compiled_skill_tokens,
+            diet_context_window_percent,
             savings_percent,
             raw_session_cost_usd,
             diet_session_cost_usd,
@@ -136,11 +157,11 @@ pub fn format_audit_table(report: &AuditReport) -> String {
     ));
     out.push_str(&format!("Config: {}\n\n", report.config_path));
     out.push_str(&format!(
-        "  {}{:<22} {:>6} {:>14} {:>16}{}\n",
-        p.bold, "Server", "Tools", "Schema Tokens", cost_label, p.reset
+        "  {}{:<22} {:>6} {:>14} {:>10} {:>16}{}\n",
+        p.bold, "Server", "Tools", "Schema Tokens", "% 200k Ctx", cost_label, p.reset
     ));
     out.push_str(&format!(
-        "  {}--------------------------------------------------------------{}\n",
+        "  {}------------------------------------------------------------------------{}\n",
         p.dim, p.reset
     ));
 
@@ -157,10 +178,11 @@ pub fn format_audit_table(report: &AuditReport) -> String {
                 row.session_cost_usd
             };
             out.push_str(&format!(
-                "  {:<22} {:>6} {:>14} {:>16}\n",
+                "  {:<22} {:>6} {:>14} {:>10} {:>16}\n",
                 row.server,
                 row.tools,
                 fmt_num(row.raw_tokens),
+                format!("{:.2}%", row.context_window_percent),
                 format!("${:.2}", cost)
             ));
         }
@@ -182,11 +204,11 @@ pub fn format_audit_table(report: &AuditReport) -> String {
     };
 
     out.push_str(&format!(
-        "  {}--------------------------------------------------------------{}\n",
+        "  {}------------------------------------------------------------------------{}\n",
         p.dim, p.reset
     ));
     out.push_str(&format!(
-        "  {}{:<22}{} {:>6} {}{:>14}{} {:>16}\n",
+        "  {}{:<22}{} {:>6} {}{:>14}{} {:>10} {:>16}\n",
         p.bold,
         "TOTAL (Raw MCP)",
         p.reset,
@@ -194,10 +216,11 @@ pub fn format_audit_table(report: &AuditReport) -> String {
         p.vermilion,
         fmt_num(report.total_raw_tokens),
         p.reset,
+        format!("{:.2}%", report.raw_context_window_percent),
         format!("${:.2}", raw_cost)
     ));
     out.push_str(&format!(
-        "  {}{:<22}{} {:>6} {}{:>14}{} {:>16}  {}({}){}\n",
+        "  {}{:<22}{} {:>6} {}{:>14}{} {:>10} {:>16}  {}({}){}\n",
         p.bold,
         "After mcpdiet SKILL",
         p.reset,
@@ -205,6 +228,7 @@ pub fn format_audit_table(report: &AuditReport) -> String {
         p.emerald,
         fmt_num(report.compiled_skill_tokens),
         p.reset,
+        format!("{:.2}%", report.diet_context_window_percent),
         format!("${:.2}", diet_cost),
         delta_color,
         delta_str,
@@ -238,6 +262,34 @@ pub fn format_bench_markdown(report: &AuditReport) -> String {
         90.0
     };
     let mut out = String::new();
+
+    if report.servers.len() > 1 {
+        out.push_str(&format!(
+            "| Server | Tools | Schema Tokens (`o200k_base`) | % of 200k Context | {}-Turn Uncached | {}-Turn ({:.0}% Cache) |\n",
+            report.turns, report.turns, cache_pct
+        ));
+        out.push_str("|---|---:|---:|---:|---:|---:|\n");
+        for row in &report.servers {
+            if let Some(err) = &row.error {
+                out.push_str(&format!(
+                    "| `{}` | - | ERROR: {} | - | - | - |\n",
+                    row.server, err
+                ));
+            } else {
+                out.push_str(&format!(
+                    "| `{}` | {} | {} | {:.2}% | ${:.2} | ${:.2} |\n",
+                    row.server,
+                    row.tools,
+                    fmt_num(row.raw_tokens),
+                    row.context_window_percent,
+                    row.session_cost_usd,
+                    row.cached_session_cost_usd
+                ));
+            }
+        }
+        out.push('\n');
+    }
+
     out.push_str("| Metric | Raw MCP (`mcp.json`) | After `mcpdiet` | Delta |\n");
     out.push_str("|---|---:|---:|---:|\n");
     out.push_str(&format!(
@@ -254,6 +306,10 @@ pub fn format_bench_markdown(report: &AuditReport) -> String {
         fmt_num(report.total_raw_tokens),
         fmt_num(report.compiled_skill_tokens),
         delta_str
+    ));
+    out.push_str(&format!(
+        "| 200k Context Consumed Before Turn 1 | {:.2}% | {:.2}% | **{}** |\n",
+        report.raw_context_window_percent, report.diet_context_window_percent, delta_str
     ));
     out.push_str(&format!(
         "| Est. {}-Turn Uncached Cost (@${:.2}/1M) | ${:.2} | ${:.2} | **{}** |\n",
@@ -305,6 +361,7 @@ mod tests {
                 server: "github".to_string(),
                 tools: 30,
                 raw_tokens: 4973,
+                context_window_percent: context_window_pct(4973, DEFAULT_CONTEXT_WINDOW),
                 session_cost_usd: 0.75,
                 cached_session_cost_usd: 0.15,
                 error: None,
@@ -322,5 +379,40 @@ mod tests {
         let hdr = lines.iter().find(|l| l.contains("50-Turn Cost")).unwrap();
         let row = lines.iter().find(|l| l.contains("github")).unwrap();
         assert_eq!(hdr.len(), row.len());
+    }
+
+    #[test]
+    fn bench_markdown_includes_multi_server_table_and_context_pct() {
+        let report = AuditReport::build(
+            "realistic".to_string(),
+            vec![
+                ServerAuditRow {
+                    server: "github".to_string(),
+                    tools: 26,
+                    raw_tokens: 3687,
+                    context_window_percent: context_window_pct(3687, DEFAULT_CONTEXT_WINDOW),
+                    session_cost_usd: 0.55,
+                    cached_session_cost_usd: 0.11,
+                    error: None,
+                },
+                ServerAuditRow {
+                    server: "postgres".to_string(),
+                    tools: 9,
+                    raw_tokens: 861,
+                    context_window_percent: context_window_pct(861, DEFAULT_CONTEXT_WINDOW),
+                    session_cost_usd: 0.13,
+                    cached_session_cost_usd: 0.03,
+                    error: None,
+                },
+            ],
+            1200,
+            50,
+            3.0,
+            0.0,
+        );
+        let md = format_bench_markdown(&report);
+        assert!(md.contains("| `github` | 26 | 3,687 | 1.84% |"));
+        assert!(md.contains("| `postgres` | 9 | 861 | 0.43% |"));
+        assert!(md.contains("200k Context Consumed Before Turn 1"));
     }
 }

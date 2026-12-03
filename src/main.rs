@@ -1,8 +1,10 @@
 mod cli;
 mod compiler;
 mod config;
+mod daemon;
 mod filter;
 mod mcp;
+mod profiles;
 mod render;
 mod tokens;
 mod vault;
@@ -12,19 +14,23 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::Parser;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use tokio::task::JoinSet;
 
-use crate::cli::{BenchFormat, Cli, Command};
+use crate::cli::{BenchFormat, Cli, Command, DaemonCommand};
 use crate::compiler::{load_manifest, render_skill_md, write_artifacts, MANIFEST_FILENAME};
 use crate::config::{
     filter_servers, load_all_configs, load_config, load_config_for_server, LoadOptions,
     LoadedConfig, ServerConfig,
 };
-use crate::filter::{extract_fields, parse_kv_arg, parse_str_kv_arg, truncate_utf8};
+use crate::filter::{
+    extract_fields, parse_kv_arg_with_schema, parse_str_kv_arg, truncate_utf8,
+    validate_required_args,
+};
 use crate::mcp::{call_tool, list_tools, ToolInfo};
 use crate::render::{
-    format_audit_table, format_bench_markdown, format_delta_pct, AuditReport, ServerAuditRow,
+    context_window_pct, format_audit_table, format_bench_markdown, format_delta_pct, AuditReport,
+    ServerAuditRow, DEFAULT_CONTEXT_WINDOW,
 };
 use crate::tokens::{estimate_cached_session_cost, estimate_session_cost, TokenCounter};
 
@@ -227,17 +233,16 @@ async fn run_cli() -> Result<i32> {
             json,
             fields,
             max_bytes,
+            manifest,
+            daemon,
+            idle_secs,
             config,
             include_disabled,
             trust_project,
             timeout_secs,
         } => {
             validate_common(timeout_secs, None, None)?;
-            let opts = LoadOptions {
-                include_disabled,
-                trust_project,
-            };
-            let (_, srv) = load_config_for_server(&server, config.as_deref(), &opts)?;
+            let tool_schema = resolve_tool_schema(manifest.as_deref(), &server, &tool)?;
 
             let mut arg_map = Map::new();
             if let Some(raw_json) = json {
@@ -249,7 +254,7 @@ async fn run_cli() -> Result<i32> {
                 }
             }
             for kv in &args {
-                let (k, v) = parse_kv_arg(kv)?;
+                let (k, v) = parse_kv_arg_with_schema(kv, tool_schema.as_ref())?;
                 arg_map.insert(k, v);
             }
             for kv in &str_args {
@@ -257,7 +262,30 @@ async fn run_cli() -> Result<i32> {
                 arg_map.insert(k, v);
             }
 
-            let raw_result = call_tool(&srv, &tool, Value::Object(arg_map), timeout_secs).await?;
+            // Pre-validate required schema fields BEFORE paying server boot latency
+            if let Some(schema) = tool_schema.as_ref() {
+                validate_required_args(&server, &tool, schema, &arg_map)?;
+            }
+
+            let opts = LoadOptions {
+                include_disabled,
+                trust_project,
+            };
+            let (_, srv) = load_config_for_server(&server, config.as_deref(), &opts)?;
+
+            let raw_result = if daemon {
+                daemon::call_tool_via_daemon(
+                    &server,
+                    &srv,
+                    &tool,
+                    Value::Object(arg_map),
+                    timeout_secs,
+                    idle_secs,
+                )
+                .await?
+            } else {
+                call_tool(&srv, &tool, Value::Object(arg_map), timeout_secs).await?
+            };
             let is_error = raw_result
                 .get("isError")
                 .and_then(Value::as_bool)
@@ -269,7 +297,52 @@ async fn run_cli() -> Result<i32> {
             }
             println!("{}", rendered);
         }
+        Command::Daemon { action } => match action {
+            DaemonCommand::Start {
+                idle_secs,
+                foreground,
+            } => {
+                if foreground {
+                    daemon::run_foreground(idle_secs).await?;
+                } else {
+                    let (status, started_now) = daemon::start_background(idle_secs).await?;
+                    if started_now {
+                        println!(
+                            "Started mcpdiet daemon (pid {}, 127.0.0.1:{}, idle timeout {}s)",
+                            status.pid, status.port, status.idle_secs
+                        );
+                    } else {
+                        println!(
+                            "mcpdiet daemon already running (pid {}, 127.0.0.1:{}, idle timeout {}s)",
+                            status.pid, status.port, status.idle_secs
+                        );
+                    }
+                }
+            }
+            DaemonCommand::Status { json } => {
+                let status = daemon::query_status().await?;
+                if json {
+                    match status {
+                        Some(info) => println!("{}", serde_json::to_string_pretty(&info)?),
+                        None => println!(
+                            "{}",
+                            serde_json::to_string_pretty(&json!({"running": false}))?
+                        ),
+                    }
+                } else {
+                    print!("{}", daemon::format_status_text(status.as_ref()));
+                }
+            }
+            DaemonCommand::Stop => {
+                if daemon::stop_daemon().await? {
+                    println!("Stopped mcpdiet daemon.");
+                } else {
+                    println!("mcpdiet daemon is not running.");
+                }
+            }
+        },
         Command::Bench {
+            realistic,
             config,
             all,
             include_disabled,
@@ -282,16 +355,27 @@ async fn run_cli() -> Result<i32> {
         } => {
             validate_common(timeout_secs, Some(turns), Some(price_per_1m))?;
             validate_cache_hit(cache_hit)?;
-            let opts = LoadOptions {
-                include_disabled,
-                trust_project,
-            };
-            let loaded = if all && config.is_none() {
-                load_all_configs(&opts)?
+            let report = if realistic {
+                let suite = profiles::realistic_benchmark_profiles();
+                build_report_from_tools(
+                    "realistic-5-server-suite (github, playwright, filesystem, postgres, cloudflare)",
+                    &suite,
+                    turns,
+                    price_per_1m,
+                    cache_hit,
+                )?
             } else {
-                load_config(config.as_deref(), &opts)?
+                let opts = LoadOptions {
+                    include_disabled,
+                    trust_project,
+                };
+                let loaded = if all && config.is_none() {
+                    load_all_configs(&opts)?
+                } else {
+                    load_config(config.as_deref(), &opts)?
+                };
+                build_audit(&loaded, timeout_secs, turns, price_per_1m, cache_hit).await?
             };
-            let report = build_audit(&loaded, timeout_secs, turns, price_per_1m, cache_hit).await?;
             match format {
                 BenchFormat::Markdown => print!("{}", format_bench_markdown(&report)),
                 BenchFormat::Text => print!("{}", format_audit_table(&report)),
@@ -367,6 +451,7 @@ async fn build_audit(
                     server: name.clone(),
                     tools: tools.len(),
                     raw_tokens,
+                    context_window_percent: context_window_pct(raw_tokens, DEFAULT_CONTEXT_WINDOW),
                     session_cost_usd: estimate_session_cost(raw_tokens, turns, price_per_1m),
                     cached_session_cost_usd: estimate_cached_session_cost(
                         raw_tokens,
@@ -383,6 +468,7 @@ async fn build_audit(
                     server: name,
                     tools: 0,
                     raw_tokens: 0,
+                    context_window_percent: 0.0,
                     session_cost_usd: 0.0,
                     cached_session_cost_usd: 0.0,
                     error: Some(format!("{:#}", err)),
@@ -406,6 +492,76 @@ async fn build_audit(
         price_per_1m,
         cache_hit,
     ))
+}
+
+fn build_report_from_tools(
+    source_label: &str,
+    servers_tools: &BTreeMap<String, Vec<ToolInfo>>,
+    turns: u64,
+    price_per_1m: f64,
+    cache_hit: f64,
+) -> Result<AuditReport> {
+    let counter = TokenCounter::new()?;
+    let cache_for_rows = if cache_hit > 0.0 { cache_hit } else { 0.9 };
+    let mut rows = Vec::with_capacity(servers_tools.len());
+
+    for (name, tools) in servers_tools {
+        let raw_tokens = counter.count_tools(tools)?;
+        rows.push(ServerAuditRow {
+            server: name.clone(),
+            tools: tools.len(),
+            raw_tokens,
+            context_window_percent: context_window_pct(raw_tokens, DEFAULT_CONTEXT_WINDOW),
+            session_cost_usd: estimate_session_cost(raw_tokens, turns, price_per_1m),
+            cached_session_cost_usd: estimate_cached_session_cost(
+                raw_tokens,
+                turns,
+                price_per_1m,
+                cache_for_rows,
+            ),
+            error: None,
+        });
+    }
+
+    let skill_md = render_skill_md("mcpdiet", Path::new("mcp.json"), servers_tools);
+    let skill_tokens = if servers_tools.is_empty() {
+        0
+    } else {
+        counter.count_str(&skill_md)
+    };
+
+    Ok(AuditReport::build(
+        source_label.to_string(),
+        rows,
+        skill_tokens,
+        turns,
+        price_per_1m,
+        cache_hit,
+    ))
+}
+
+fn resolve_tool_schema(
+    explicit_manifest: Option<&Path>,
+    server: &str,
+    tool: &str,
+) -> Result<Option<Value>> {
+    if let Some(path) = explicit_manifest {
+        let manifest = load_manifest(path)?;
+        return Ok(find_tool(&manifest.servers, server, tool)
+            .ok()
+            .map(|t| t.input_schema));
+    }
+
+    let default_path = PathBuf::from(".agents/skills/mcpdiet").join(MANIFEST_FILENAME);
+    if !default_path.is_file() {
+        return Ok(None);
+    }
+    let Ok(manifest) = load_manifest(&default_path) else {
+        return Ok(None);
+    };
+    Ok(find_tool(&manifest.servers, server, tool)
+        .ok()
+        .map(|t| t.input_schema))
 }
 
 fn find_tool(

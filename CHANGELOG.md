@@ -2,6 +2,16 @@
 
 All notable changes to `mcpdiet` are documented in this file.
 
+## [0.3.0] - 2026-12-03
+
+### Added
+- **Warm Idle-Timeout Local Daemon (`mcpdiet daemon start|status|stop` + `mcpdiet run --daemon`):** Authenticated loopback daemon (`127.0.0.1:0`, `0600` `~/.config/mcpdiet/daemon.json`, 256-bit CSPRNG token with constant-time comparison) that pools persistent stdio and Streamable HTTP MCP sessions across `mcpdiet run --daemon` calls, preserves stateful server state, auto-starts transparently when needed, and shuts down automatically after `--idle-secs` (default 300s).
+- **Schema-Guided Smart `mcpdiet run` (`--manifest` / automatic `.mcpdiet-manifest.json` lookup):** Coerces `--arg key=value` using the tool's declared JSON `inputSchema` property types (`string` stays string even for `"001234"` or `"true"`; `integer`, `number`, `boolean`, `array`, and `object` parsed strictly) and pre-validates `required` properties before paying server boot latency.
+- **Reproducible 5-Server Realistic Benchmark (`mcpdiet bench --realistic` + `examples/mock_mcp.rs --profile`):** Benchmarks 5 realistic open-source MCP server tool profiles (GitHub, Playwright, Filesystem, Postgres, Cloudflare; 93 tools total) with exact `o200k_base` token counts, % of 200k context window consumed before turn 1, compiled `SKILL.md` tokens, savings %, and uncached + 90%-cached 50-turn costs in text, Markdown, and JSON.
+- **Context Window Metrics in `audit` and `bench`:** Added `% 200k Ctx` columns and `context_window_tokens` / `raw_context_window_percent` / `diet_context_window_percent` JSON fields plus per-server Markdown breakdown tables for multi-server reports.
+- **Packaging & Open Graph Asset:** Added `1280x640` Swiss Industrial `assets/og-social.png` (excluded from crates.io tarball), POSIX `install.sh` with `SHA256SUMS.txt` verification, `packaging/homebrew/mcpdiet.rb`, and `packaging/scoop/mcpdiet.json`.
+- **Stateful & Multi-Profile `mock_mcp`:** Added `state_inc`, `state_get`, `state_set`, `session_info` tools and `--profile <github|playwright|filesystem|postgres|cloudflare>` support in `examples/mock_mcp.rs`.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added
